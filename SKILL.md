@@ -1,6 +1,6 @@
 ---
 name: aso-appstore-screenshots
-description: Generate high-converting App Store screenshots by analyzing your app's codebase, discovering core benefits, and creating ASO-optimized screenshot images using Nano Banana Pro.
+description: Generate high-converting App Store screenshots by analyzing your app's codebase, discovering core benefits, and creating ASO-optimized screenshot images using Nano Banana Pro. Also renders Apple's iOS 27+ Header and Search Results creative assets (3840×1646, 3840×2560, 1920×1280, 5244×2950).
 user-invocable: true
 ---
 
@@ -21,6 +21,7 @@ Before doing ANY codebase analysis, check the Claude Code memory system for all 
 3. **Pairings** — which simulator screenshot is paired with which benefit
 4. **Brand colour** — the confirmed background colour (name + hex)
 5. **Generated screenshots** — file paths to generated and resized screenshots, which benefits they correspond to
+6. **Creative assets** — header / search / universal copy per locale and output paths (see HEADER & SEARCH RESULTS CREATIVE ASSETS)
 
 **Present a status summary to the user** showing what's saved and what phase they're at. For example:
 
@@ -240,6 +241,11 @@ App Store Connect is **very strict** about image dimensions — it will reject s
 | iPhone 6.9" | 1320 x 2868px | 2868 x 1320px |
 
 Default to **1290 x 2796px** (iPhone 6.7") unless the user specifies otherwise. Ask the user which size(s) they need. Up to 10 screenshots can be uploaded per display size.
+
+### iPad and localized screenshots
+
+- **iPad:** `compose.py --profile ipad` renders a 2064×2752 canvas (iPad 13") with `assets/device_frame_ipad.png` (regenerate with `generate_frame_ipad.py`). Typography scales with canvas width so the set matches the iPhone one. Crop/resize targets: `TARGET_W=2064 TARGET_H=2752`.
+- **Localized headlines:** pass `--lang <code>` for scripts SF Pro Display Black doesn't cover (`he`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `hi`, `th`). It picks the boldest system font from `LANG_FONTS`, adds a weight-matching stroke where only Regular/Medium exists, flips Hebrew to RTL and skips upper-casing. Omit `--lang` for Latin-script languages and Russian. CJK/Thai descriptors (no spaces) wrap per character. **Thai needs Pillow built with libraqm** (`python3 -c "from PIL import features; print(features.check(\"raqm\"))"` must print `True`), otherwise tone marks render as dotted circles.
 
 **IMPORTANT — Aspect ratio mismatch**: Apple's required dimensions are narrower than standard 9:16 (~0.461 ratio vs 0.5625). Nano Banana generates at preset aspect ratios, so we generate **wider than needed** at 9:16 with 4K resolution, then **crop and resize** down to exact Apple dimensions in a post-processing step (see Step 4 below). This approach avoids stretching — we remove excess width instead.
 
@@ -540,6 +546,150 @@ python3 "$SKILL_DIR/showcase.py" \
 ```
 
 Show the showcase image to the user using the Read tool. This is a shareable preview of the full screenshot set.
+
+---
+
+## HEADER & SEARCH RESULTS CREATIVE ASSETS (iOS 27+)
+
+Apple's optional creative assets ([best practices](https://developer.apple.com/app-store/asset-best-practices/)) are separate from screenshots. They appear as the product page **header** and in **search results**. Without a search asset, the screenshots show in search instead. Offer to make them once the screenshot set is approved (they reuse the confirmed benefits, brand colour and simulator screenshots from memory), or when the user asks for them directly.
+
+| Format | Size | Aspect | Art safe area (x, y, w, h) | File type |
+|---|---|---|---|---|
+| `header` | 3840×1646 | 21:9 | 1097, 493, 1646, 661 | PNG only |
+| `search` | 3840×2560 (max) | 3:2 | 836, 765, 2168, 1030 | PNG/JPEG |
+| `search-sm` | 1920×1280 (min) | 3:2 | above ×0.5 | PNG/JPEG |
+| `universal` | 5244×2950 | 16:9 | 1921, 660, 1402, 962 | PNG only |
+
+The **universal** asset can serve both placements: in App Store Connect tick "Use header asset in search results".
+
+**Script:** `compose_creative.py` in the skill directory. It does all layout and text deterministically; Nano Banana Pro is used for the **background** (default) and an optional **enhance pass**. See the workflow below.
+- **Layout:** brand radial glow, the verb + descriptor (and an optional `--icon`) fitted inside the **art safe area**, and up to 4 `--screenshots` fanned as tilted phones in the **auxiliary area**. The phones may clip at the canvas edges; that area is decorative and may be cropped on some devices.
+- **Copy:** one short idea, not a screenshot headline repeated. Usually the app's single strongest benefit, or two benefits combined into one tagline. Same verb + descriptor style (uppercase for Latin scripts). Confirm the copy with the user before rendering.
+- **Fonts / languages:** identical to `compose.py`. Pass `--lang` (e.g. `he`, `ja`, `zh-Hans`) to use the `LANG_FONTS` fallback, its stroke, and RTL. In RTL the lead screen moves to the right.
+- **Output** is flattened RGB (Apple: no alpha). `header` and `universal` are refused as JPEG.
+- **Artwork background:** `--bg-image` cover-fits an image to each format, with `--bg-anchor` (0 keep top … 1 keep bottom, for the 21:9 crop) and `--scrim 0–1` (darkens behind the text for legibility). Without it, the brand radial gradient is used (`--bg` colour).
+- **Plate modes (for the enhance pass):** `--no-text` renders background + phones only. `--plate <image>` cover-fits an enhanced plate to the exact size, draws no screens, and draws the verb/descriptor on top in code.
+- **Review:** render once with `--guides` (draws the safe rect in red) and show the user with the Read tool. **Never upload a guided render.**
+
+```bash
+SKILL_DIR="$HOME/.claude/skills/aso-appstore-screenshots"   # or the project's .claude/skills copy
+
+# all formats for one locale → screenshots/creative/en-US/{header,search,universal}.png
+python3 "$SKILL_DIR/compose_creative.py" \
+  --format header search universal \
+  --bg "#2563EB" --verb "TRACK" --desc "CARD PRICES" \
+  --screenshots simulator/01.png simulator/02.png simulator/03.png \
+  --out-dir screenshots/creative/en-US
+
+# localized (Hebrew → SFHebrew Black, RTL)
+python3 "$SKILL_DIR/compose_creative.py" --format header search universal --lang he \
+  --bg "#2563EB" --verb "עקוב" --desc "אחר מחירי קלפים" \
+  --screenshots simulator/he/01.png simulator/he/02.png \
+  --out-dir screenshots/creative/he
+```
+
+Output lives next to the screenshots:
+
+```
+screenshots/
+  creative/
+    en-US/header.png  search.png  universal.png
+    he/…
+```
+
+### Creative workflow with Nano Banana Pro
+
+Prerequisite: the Gemini MCP `generate_image` / `edit_image` tools (same check as GENERATION). If they're missing, fall back to the brand gradient (skip Steps 1 and 3).
+
+Working files go in `screenshots/creative/_work/`; approved, upload-ready files in `screenshots/creative/<locale>/`.
+
+**Step 0: Confirm the copy** (verb + descriptor per locale) and pick 2–4 Great-rated simulator screenshots, from memory.
+
+**Step 1: Generate the background (default).** Make **3 parallel `generate_image` calls** in one message, `aspectRatio: "16:9"`, `imageSize: "4K"`, `outputPath: screenshots/creative/_work/bg-v1.png` / `bg-v2.png` / `bg-v3.png`. Nano Banana has no 21:9 or 3:2 ratio. One 16:9 background is cover-cropped to every format, so it must survive a 21:9 band crop and a 3:2 side crop. Prompt template:
+
+```
+A wide, text-free background for an App Store header banner for [APP NAME], [ONE-LINE WHAT THE APP DOES].
+Mood and subject: [abstract scene that evokes the app's domain — e.g. for a card-collecting app: softly lit trading
+cards floating in depth, shallow depth of field].
+Palette: dominated by the brand colour [HEX] ([colour name]), with darker and lighter tones of it; accents only
+from [secondary colours if any].
+Composition: the CENTRE of the frame (roughly the middle 40% width × 45% height) must be calm, low-detail and
+evenly toned — headline text will be placed there later. Visual interest lives toward the left and right edges
+and corners. Keep important detail away from the top and bottom 15% (they get cropped for a 21:9 banner).
+Strictly NO text, letters, numbers, logos, watermarks, UI, phones or devices, people's faces, or brand marks.
+Clean, premium, high-end marketing art. 16:9.
+```
+
+Show the 3 to the user (Read tool), let them pick or iterate, and copy the winner to `screenshots/creative/_work/background.png`. It's shared by every locale and format. Then compose (text and screens in code):
+
+```bash
+python3 "$SKILL_DIR/compose_creative.py" --format header search universal --bg "#2563EB" \
+  --bg-image screenshots/creative/_work/background.png --scrim 0.25 \
+  --verb "TRACK" --desc "CARD PRICES" --screenshots simulator/01.png simulator/02.png \
+  --out-dir screenshots/creative/_work/guided --guides
+```
+
+Review the guided renders with the user (adjust `--scrim`, `--bg-anchor`, `--screen-scale` as needed). If they don't want the enhance pass, re-run without `--guides` into `screenshots/creative/<locale>/`. Done.
+
+**Step 2: Render the plates (enhance pass only, optional).** Ask the user if they want the enhance pass. If yes, render background + phones without text, one plate per format (the safe areas and phone placement differ per format):
+
+```bash
+python3 "$SKILL_DIR/compose_creative.py" --format header search universal --bg "#2563EB" \
+  --bg-image screenshots/creative/_work/background.png --no-text \
+  --screenshots simulator/01.png simulator/02.png --out-dir screenshots/creative/_work/plates
+```
+
+Text is never sent to Nano Banana. The model can't misspell, move or restyle words that aren't there yet.
+
+**Step 3: Enhance with Nano Banana (3 versions in parallel).** Start with the `universal` plate. Make **3 parallel `edit_image` calls** in one message: `images: [plate]`, `outputPath: screenshots/creative/_work/universal-v1.png` … `v3.png`. Prompt template:
+
+```
+This is a PLATE for an App Store header / search-results banner: a background plus tilted phones showing real
+app screens. Headline text will be added later, in the empty centre.
+
+KEEP EXACTLY AS-IS:
+- The app screen content shown on each phone (do not redraw, translate, re-layout or invent UI)
+- The position, size, tilt and number of phones
+- The overall composition, aspect ratio and colour palette
+- The centre of the frame calm and empty — do NOT place anything there; text goes there later
+
+ENHANCE AND POLISH:
+- Render the phones as photorealistic modern iPhones (thin bezels, Dynamic Island, subtle reflections, soft
+  realistic shadows that ground them in the scene)
+- Add depth and lighting so the phones sit naturally in the background (rim light, ambient occlusion)
+- Refine overall quality to a premium, agency-made marketing banner
+
+Do NOT add any text, letters, numbers, logos, badges, prices, ratings, or watermarks.
+```
+
+For the other formats (`header`, `search`), send **two images**: their own plate (layout) + the approved universal version (style template). Add to the prompt: "SECOND image is the STYLE TEMPLATE: match its phone rendering, lighting and polish exactly. Use the FIRST image's layout."
+
+**Step 4: Final render: real text on top.** For each chosen enhanced plate, first a guided review render, then the clean one:
+
+```bash
+for F in header search universal; do
+  python3 "$SKILL_DIR/compose_creative.py" --format $F --bg "#2563EB" --scrim 0.25 \
+    --plate screenshots/creative/_work/$F-v2.png --verb "TRACK" --desc "CARD PRICES" \
+    --output screenshots/creative/_work/guided/$F.png --guides
+done
+```
+
+`--plate` cover-fits to the exact Apple size (crops if Nano Banana changed the aspect slightly) and draws the text in code. Show the guided renders to the user **side by side with the plain-composed version from Step 1**, and check:
+- the app screens weren't altered or hallucinated (compare to the simulator screenshots)
+- nothing busy landed inside the safe rect behind the text (raise `--scrim` or regenerate)
+- no stray AI text or logos anywhere
+
+If any check fails, regenerate that version or keep the Step 1 render. When approved, re-run without `--guides` into `screenshots/creative/<locale>/`.
+
+**Localized locales:** reuse the same `background.png`. If the screenshots are localized, the plates differ per locale. Run Steps 2–3 per locale with the approved `en-US` versions as style templates, or skip enhancement for secondary locales to save cost (Step 1 output is still upload-ready).
+
+### Upload
+
+**Upload is manual.** fastlane `deliver` has no slot for these yet. In App Store Connect open the version page → Product Page Information → **Header and Search Results** → Header / Search Results. Check with **Preview** (iPhone and iPad, both orientations).
+
+**Content rules (Apple):** no pricing, URLs, ©, awards, rankings, or other-platform logos. Use a short phrase that adds to the visual instead of describing it, and localize it for every language the product page supports. Keep text and the subject inside the safe area.
+
+**Save to memory:** the creative copy (verb + descriptor per locale), the screenshots used, background choice (gradient or artwork path + anchor/scrim; the Nano Banana background prompt), whether the enhance pass was used and which version was approved per format, and output paths, in the generated-screenshots memory file.
 
 ---
 
