@@ -560,7 +560,11 @@ Apple's optional creative assets ([best practices](https://developer.apple.com/a
 | `search-sm` | 1920×1280 (min) | 3:2 | above ×0.5 | PNG/JPEG |
 | `universal` | 5244×2950 | 16:9 | 1921, 660, 1402, 962 | PNG only |
 
-The **universal** asset can serve both placements: in App Store Connect tick "Use header asset in search results".
+The **universal** asset can serve both placements: in App Store Connect tick "Use header asset in search results". **Prefer dedicated `header` + `search` exports.** Universal's safe area is only 1402 px wide on a 5244 px canvas, so the headline comes out noticeably smaller and most of the art and phones fall outside it.
+
+**The two placements do different jobs; design them separately** (same palette and typography):
+- **Search = what it does, at a glance.** It's shown small. Use the quiet brand gradient and the **feature layout**: the headline on the reading side and **one large crop of the real UI in use** (e.g. typed text + the keyboard) beside it, **both inside the safe area**. Fanned phones in the auxiliary area get cropped at narrow sizes and their details vanish. Busy art can make the app read as something it isn't (e.g. a utility that looks like a game).
+- **Header = brand, memorable.** Art-led: a Nano Banana artwork background, white headline in the open centre, and one recognizable cue (a product object, a signature UI element) **inside** the safe area. Keep the product demo in the screenshot sequence, where it has room.
 
 **Script:** `compose_creative.py` in the skill directory. It does all layout and text deterministically; Nano Banana Pro is used for the **background** (default) and an optional **enhance pass**. See the workflow below.
 - **Layout:** brand radial glow, the verb + descriptor (and an optional `--icon`) fitted inside the **art safe area**, and up to 4 `--screenshots` fanned as tilted phones in the **auxiliary area**. The phones may clip at the canvas edges; that area is decorative and may be cropped on some devices.
@@ -568,6 +572,9 @@ The **universal** asset can serve both placements: in App Store Connect tick "Us
 - **Fonts / languages:** identical to `compose.py`. Pass `--lang` (e.g. `he`, `ja`, `zh-Hans`) to use the `LANG_FONTS` fallback, its stroke, and RTL. In RTL the lead screen moves to the right.
 - **Output** is flattened RGB (Apple: no alpha). `header` and `universal` are refused as JPEG.
 - **Artwork background:** `--bg-image` cover-fits an image to each format, with `--bg-anchor` (0 keep top … 1 keep bottom, for the 21:9 crop) and `--scrim 0–1` (darkens behind the text for legibility). Without it, the brand radial gradient is used (`--bg` colour).
+- **Feature layout (search):** `--feature <capture> --feature-crops x0,y0,x1,y1 …` stacks crops of ONE real capture (in its own pixels, top to bottom) into a rounded card, placed beside a wrapped headline, all inside the safe area. Example: the typed line + the keyboard rows, cutting the empty note body between them.
+- **Notation / code descriptor:** `--desc-raw` keeps the descriptor's exact case and always left-to-right (e.g. move notation, a code snippet, a model number), even in RTL locales. Never upper-case or mirror it.
+- **Calm a busy spot in the art:** `--dim-region x0,y0,x1,y1[,strength]` blurs and darkens a feathered ellipse of the background, e.g. a bright object touching the headline.
 - **Plate modes (for the enhance pass):** `--no-text` renders background + phones only. `--plate <image>` cover-fits an enhanced plate to the exact size, draws no screens, and draws the verb/descriptor on top in code.
 - **Review:** render once with `--guides` (draws the safe rect in red) and show the user with the Read tool. **Never upload a guided render.**
 
@@ -580,6 +587,17 @@ python3 "$SKILL_DIR/compose_creative.py" \
   --bg "#2563EB" --verb "TRACK" --desc "CARD PRICES" \
   --screenshots simulator/01.png simulator/02.png simulator/03.png \
   --out-dir screenshots/creative/en-US
+
+# recommended: dedicated exports
+# header: art-led, one cue inside the safe area, a busy spot in the art calmed
+python3 "$SKILL_DIR/compose_creative.py" --format header --bg "#2563EB" \
+  --bg-image screenshots/creative/_work/background.png --scrim 0.35 \
+  --verb "TRACK CARD PRICES" --desc "PSA 10 · BGS 9.5" --desc-raw \
+  --dim-region 700,180,1330,780,1.0 --output screenshots/creative/en-US/header.png
+# search: plain gradient + one real-UI card (two crops of one capture) inside the safe area
+python3 "$SKILL_DIR/compose_creative.py" --format search --bg "#2563EB" \
+  --verb "TRACK CARD PRICES" --feature screenshots/raw/01-home.png \
+  --feature-crops 0,300,1284,500 0,1765,1284,2568 --output screenshots/creative/en-US/search.png
 
 # localized (Hebrew → SFHebrew Black, RTL)
 python3 "$SKILL_DIR/compose_creative.py" --format header search universal --lang he \
@@ -620,6 +638,12 @@ Strictly NO text, letters, numbers, logos, watermarks, UI, phones or devices, pe
 Clean, premium, high-end marketing art. 16:9.
 ```
 
+**Brief mode (recommended for the header):** instead of dictating the scene, write a short **creative brief** and let Nano Banana art-direct. Include the product, audience, energy, deliverable, the elements you want in the auxiliary space (e.g. several hero objects + floating UI chips), the brand colour, and the same hard constraints (calm centre, nothing key in the top/bottom 15%, no other text or logos). Send the same brief 3 times in parallel, nudging each toward a different direction ("photoreal", "bold and different", "graphic/editorial"). Watch for the model drawing a literal box in the centre; reject those.
+
+**If the art contains glyphs** (letters, numbers, symbols): crop the left and right thirds at full resolution and check every glyph. Image models garble small text and ignore case rules (e.g. swapping letter case). Prefer art whose bad glyphs fall outside the 21:9 header crop. Corrections often don't take; don't burn many generations on them.
+
+**Resolution gotcha:** `edit_image` has no size option and returns ~1376×768, which is useless on a 3840–5244 px canvas. For any full-image correction or polish, use `generate_image` with the image passed in `images` as a reference plus `imageSize: "4K"`. Keep `edit_image` for small crops you paste back.
+
 Show the 3 to the user (Read tool), let them pick or iterate, and copy the winner to `screenshots/creative/_work/background.png`. It's shared by every locale and format. Then compose (text and screens in code):
 
 ```bash
@@ -641,7 +665,7 @@ python3 "$SKILL_DIR/compose_creative.py" --format header search universal --bg "
 
 Text is never sent to Nano Banana. The model can't misspell, move or restyle words that aren't there yet.
 
-**Step 3: Enhance with Nano Banana (3 versions in parallel).** Start with the `universal` plate. Make **3 parallel `edit_image` calls** in one message: `images: [plate]`, `outputPath: screenshots/creative/_work/universal-v1.png` … `v3.png`. Prompt template:
+**Step 3: Enhance with Nano Banana (3 versions in parallel).** Start with the `header` plate. Make **3 parallel `generate_image` calls** in one message (not `edit_image`, which returns ~1376×768): `images: [plate]` as the reference, `aspectRatio: "16:9"`, `imageSize: "4K"`, `outputPath: screenshots/creative/_work/header-v1.png` … `v3.png`. Prompt template:
 
 ```
 This is a PLATE for an App Store header / search-results banner: a background plus tilted phones showing real
@@ -662,7 +686,7 @@ ENHANCE AND POLISH:
 Do NOT add any text, letters, numbers, logos, badges, prices, ratings, or watermarks.
 ```
 
-For the other formats (`header`, `search`), send **two images**: their own plate (layout) + the approved universal version (style template). Add to the prompt: "SECOND image is the STYLE TEMPLATE: match its phone rendering, lighting and polish exactly. Use the FIRST image's layout."
+For any other format, send **two images**: its own plate (layout) + the approved header version (style template). Add to the prompt: "SECOND image is the STYLE TEMPLATE: match its phone rendering, lighting and polish exactly. Use the FIRST image's layout."
 
 **Step 4: Final render: real text on top.** For each chosen enhanced plate, first a guided review render, then the clean one:
 
@@ -678,6 +702,7 @@ done
 - the app screens weren't altered or hallucinated (compare to the simulator screenshots)
 - nothing busy landed inside the safe rect behind the text (raise `--scrim` or regenerate)
 - no stray AI text or logos anywhere
+- **smallest search size:** downscale the search render to ~480×320 (and crop to just its safe area) and confirm the headline and the UI are both identifiable without zooming. Drop any second line that becomes unreadable.
 
 If any check fails, regenerate that version or keep the Step 1 render. When approved, re-run without `--guides` into `screenshots/creative/<locale>/`.
 

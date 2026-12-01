@@ -52,7 +52,7 @@ Nano Banana workflow (see SKILL.md):
 import argparse
 import math
 import os
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from compose import LANG_FONTS, load_font, bidi_line, hex_to_rgb
 
@@ -78,7 +78,10 @@ def shade(rgb, f):
     return tuple(int(c + (255 - c) * (f - 1)) for c in rgb)
 
 
-def prep_text(text, lang, rtl):
+def prep_text(text, lang, rtl, raw=False):
+    # raw: notation / code / model numbers. Exact case, always left-to-right, even in RTL locales.
+    if raw:
+        return text
     # Latin/Cyrillic (no LANG_FONTS entry) are upper-cased, like compose.py.
     if lang not in LANG_FONTS:
         text = text.upper()
@@ -124,6 +127,37 @@ def image_background(path, w, h, anchor_y, scrim, centre):
         shade_layer.putalpha(m)
         art = Image.alpha_composite(art, shade_layer)
     return art
+
+
+def dim_regions(canvas, regions):
+    """Calm busy spots of the artwork (e.g. a bright object touching the headline): each region
+    (x0, y0, x1, y1, strength 0-1) is blurred and darkened under a feathered ellipse."""
+    for x0, y0, x1, y1, k in regions:
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        patch = canvas.crop((x0, y0, x1, y1))
+        soft = patch.filter(ImageFilter.GaussianBlur(max(2, (x1 - x0) * 0.025)))
+        soft = ImageEnhance.Brightness(soft).enhance(1 - 0.6 * k)
+        m = Image.new("L", patch.size, 0)
+        fx, fy = patch.width * 0.12, patch.height * 0.12
+        ImageDraw.Draw(m).ellipse([fx, fy, patch.width - fx, patch.height - fy], fill=int(255 * min(1, k + 0.3)))
+        m = m.filter(ImageFilter.GaussianBlur(min(patch.size) * 0.1))
+        canvas.paste(Image.composite(soft, patch, m), (x0, y0))
+    return canvas
+
+
+def feature_card(shot_path, crops, gap_frac=0.02):
+    """Stack crops of ONE real capture into a card (e.g. typed line + keyboard).
+    Crops are (x0, y0, x1, y1) in the capture's own pixels; the gap is filled white."""
+    im = Image.open(shot_path).convert("RGB")
+    parts = [im.crop(tuple(int(v) for v in b)) for b in crops] if crops else [im]
+    w = max(p.width for p in parts)
+    gap = int(w * gap_frac)
+    card = Image.new("RGB", (w, sum(p.height for p in parts) + gap * (len(parts) - 1)), (255, 255, 255))
+    y = 0
+    for part in parts:
+        card.paste(part, ((w - part.width) // 2, y))
+        y += part.height + gap
+    return card
 
 
 # ── Device screens for the auxiliary area ──────────────────────────
@@ -190,14 +224,14 @@ def draw_screens(canvas, shots, safe, rtl, scale=1.0):
 
 
 # ── Safe-area text block ───────────────────────────────────────────
-def text_block(canvas, safe, verb, desc, icon_path, color, lang):
+def text_block(canvas, safe, verb, desc, icon_path, color, lang, desc_raw=False):
     sx, sy, sw, sh = safe
     pad = int(sh * SAFE_PAD)
     ix, iy, iw, ih = sx + pad, sy + pad, sw - 2 * pad, sh - 2 * pad
     d = ImageDraw.Draw(canvas)
     _, _, rtl = load_font(20, lang)
     verb_t = prep_text(verb, lang, rtl)
-    desc_t = prep_text(desc, lang, rtl) if desc else ""
+    desc_t = prep_text(desc, lang, rtl, desc_raw) if desc else ""
     icon = Image.open(icon_path).convert("RGBA") if icon_path else None
 
     # Shrink until verb + desc (+ icon) fit in the inner rect.
@@ -250,10 +284,78 @@ def text_block(canvas, safe, verb, desc, icon_path, color, lang):
     return canvas
 
 
+def wrap_words(d, words, font, max_w, stroke):
+    lines, cur = [], ""
+    for w in words:
+        t = (cur + " " + w).strip()
+        if cur and d.textlength(t, font=font) + 2 * stroke > max_w:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = t
+    return lines + ([cur] if cur else [])
+
+
+def feature_block(canvas, safe, verb, desc, card, color, lang, desc_raw):
+    """Search layout: headline on the reading side, one large real-UI card on the other,
+    both inside the safe area so the keyboard stays legible at the smallest search size."""
+    sx, sy, sw, sh = safe
+    pad = int(sh * SAFE_PAD)
+    ix, iy, iw, ih = sx + pad, sy + pad, sw - 2 * pad, sh - 2 * pad
+    _, _, rtl = load_font(20, lang)
+    gap = int(iw * 0.05)
+
+    ch = ih
+    cw = int(card.width * ch / card.height)
+    if cw > iw * 0.55:
+        cw = int(iw * 0.55)
+        ch = int(card.height * cw / card.width)
+    tw = iw - cw - gap
+
+    d = ImageDraw.Draw(canvas)
+    verb_u = verb if lang in LANG_FONTS else verb.upper()
+    size = int(ih * 0.34)
+    while True:
+        vf, vstroke, _ = load_font(size, lang)
+        vs = round(vstroke * size / 256)
+        lines = wrap_words(d, verb_u.split(), vf, tw, vs)
+        df, dstroke, _ = load_font(int(size * 0.5), lang)
+        ds = round(dstroke * size * 0.5 / 256)
+        desc_t = prep_text(desc, lang, rtl, desc_raw) if desc else ""
+        lh = int(size * 1.02)
+        dh = int(size * 0.5 * 1.25) if desc_t else 0
+        widest = max([d.textlength(l, font=vf) + 2 * vs for l in lines] +
+                     [d.textlength(desc_t, font=df) if desc_t else 0])
+        total_h = lh * len(lines) + (int(size * 0.22) + dh if desc_t else 0)
+        if (len(lines) <= 3 and widest <= tw and total_h <= ih) or size <= 24:
+            break
+        size -= 4
+
+    text_x = ix + iw if rtl else ix
+    anchor = "r" if rtl else "l"
+    y = iy + (ih - total_h) // 2
+    for line in lines:
+        d.text((text_x, y + int(size * 0.82)), bidi_line(line, rtl), font=vf, fill=color,
+               anchor=anchor + "s", stroke_width=vs, stroke_fill=color)
+        y += lh
+    if desc_t:
+        y += int(size * 0.22)
+        d.text((text_x, y + int(size * 0.5 * 0.9)), desc_t, font=df, fill=color,
+               anchor=anchor + "s", stroke_width=ds, stroke_fill=color)
+
+    img = card.resize((cw, ch), Image.LANCZOS).convert("RGBA")
+    m = Image.new("L", img.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, cw - 1, ch - 1], radius=int(cw * 0.045), fill=255)
+    img.putalpha(m)
+    cx = (ix + cw / 2) if rtl else (ix + iw - cw / 2)
+    return place(canvas, img, cx, iy + ih / 2, 0, 0)
+
+
 def compose_creative(fmt, bg_hex, verb, desc, shots, output, text_color="#FFFFFF",
                      icon=None, lang=None, guides=False,
                      bg_image=None, bg_anchor=0.5, scrim=0.0, screen_scale=1.0,
-                     no_text=False, plate=None):
+                     no_text=False, plate=None, feature=None, feature_crops=None,
+                     desc_raw=False, dims=None):
     """plate: an already-finished background + screens image (e.g. Nano Banana enhanced);
     it is cover-fitted centred, no screens are drawn, only the text goes on top.
     no_text: render background + screens only, as the plate to send for enhancement."""
@@ -267,10 +369,15 @@ def compose_creative(fmt, bg_hex, verb, desc, shots, output, text_color="#FFFFFF
     centre = (sx + sw / 2, sy + sh / 2)
     canvas = (image_background(bg_image, W, H, bg_anchor, scrim, centre) if bg_image
               else background(W, H, hex_to_rgb(bg_hex), centre))
+    if dims:
+        canvas = dim_regions(canvas, dims)
     if shots:
         canvas = draw_screens(canvas, shots, safe, rtl, screen_scale)
-    if not no_text:
-        canvas = text_block(canvas, safe, verb, desc, icon, hex_to_rgb(text_color), lang)
+    if feature and not no_text:
+        canvas = feature_block(canvas, safe, verb, desc, feature_card(feature, feature_crops),
+                               hex_to_rgb(text_color), lang, desc_raw)
+    elif not no_text:
+        canvas = text_block(canvas, safe, verb, desc, icon, hex_to_rgb(text_color), lang, desc_raw)
 
     if guides:
         ImageDraw.Draw(canvas).rectangle([sx, sy, sx + sw, sy + sh], outline=(255, 64, 64, 255),
@@ -316,6 +423,15 @@ def main():
                    help="background + screens only: the plate to send to Nano Banana for enhancement")
     p.add_argument("--plate", default=None,
                    help="enhanced plate (background + screens); cover-fitted, text drawn on top in code")
+    p.add_argument("--feature", default=None,
+                   help="real capture shown as ONE large card inside the safe area, beside the headline "
+                        "(search layout: legible keyboard at small sizes)")
+    p.add_argument("--feature-crops", nargs="*", default=[],
+                   help="x0,y0,x1,y1 boxes in the capture's pixels, stacked top to bottom into the card")
+    p.add_argument("--desc-raw", action="store_true",
+                   help="descriptor is notation/code: keep exact case, always left-to-right")
+    p.add_argument("--dim-region", nargs="*", default=[],
+                   help="x0,y0,x1,y1[,strength] canvas boxes of the artwork to blur and darken")
     a = p.parse_args()
 
     if not a.verb and not a.no_text:
@@ -328,7 +444,10 @@ def main():
         dest = a.output or os.path.join(a.out_dir, f"{fmt}.png")
         compose_creative(fmt, a.bg, a.verb, a.desc, a.screenshots, dest, a.text_color,
                          a.icon, a.lang, a.guides, a.bg_image, a.bg_anchor, a.scrim, a.screen_scale,
-                         a.no_text, a.plate)
+                         a.no_text, a.plate, a.feature,
+                         [tuple(float(v) for v in b.split(",")) for b in a.feature_crops],
+                         a.desc_raw,
+                         [tuple(float(v) for v in (b.split(",") + ["0.6"])[:5]) for b in a.dim_region])
 
 
 if __name__ == "__main__":

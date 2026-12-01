@@ -8,7 +8,7 @@ A Claude Code skill that generates high-converting App Store screenshots for you
 2. **Screenshot Pairing** — Reviews your simulator screenshots, rates them, and pairs each with the best benefit
 3. **Generation** — Creates polished App Store screenshots using a two-stage process: deterministic scaffolding (compose.py) + AI enhancement (Nano Banana Pro via Gemini MCP)
 4. **Showcase** — Generates a preview image with all screenshots side-by-side
-5. **Header & Search Results assets (iOS 27+)** — Renders Apple's new creative assets (header 3840×1646, search 3840×2560 / 1920×1280, universal 5244×2950) with the headline inside Apple's art safe area, using a Nano Banana background and an optional AI polish pass. Text is always drawn in code.
+5. **Header & Search Results assets (iOS 27+)** — Renders Apple's new creative assets (header 3840×1646, search 3840×2560 / 1920×1280, universal 5244×2950) with the headline inside Apple's art safe area, using a Nano Banana background and an optional AI polish pass. Text is always drawn in code. Search uses a feature layout (headline + one real-UI card inside the safe area); `--desc-raw` keeps notation/code left-to-right and in exact case; `--dim-region` calms busy spots in the art.
 
 Also supports **iPad** screenshots (`--profile ipad`, 2064×2752) and **localized headlines** in non-Latin scripts (`--lang he|ja|ko|zh-Hans|zh-Hant|hi|th`, Hebrew RTL).
 
